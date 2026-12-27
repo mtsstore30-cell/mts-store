@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MTS STORE Admin</title>
+<style>
+body{font-family:sans-serif;max-width:500px;margin:auto;padding:14px;background:#f4f6f9;color:#17231d}
+input{box-sizing:border-box;width:100%;padding:11px;margin:4px 0;font-size:16px;border:1px solid #bcc8d6;border-radius:6px}
+button{width:100%;padding:13px;margin:6px 0;border:0;border-radius:8px;background:#2e64a3;color:#fff;font-size:16px}
+.item{background:#fff;padding:10px;margin:10px 0;border-radius:8px}
+.del{background:#a83232}
+#msg{font-weight:700;position:sticky;bottom:0;background:#fff}
+.item img{max-width:100%;max-height:150px;display:block;margin:auto}
+</style>
+</head>
+<body>
+<h2>MTS STORE Admin</h2>
+<input id="token" type="password" placeholder="GitHub token">
+<button id="load">পণ্য দেখুন</button>
+<p id="msg"></p>
+<div id="editor" hidden>
+<div id="items"></div>
+<button id="add">+ নতুন ফোন যোগ করুন</button>
+<button id="save">সেভ করুন</button>
+</div>
+<script>
+const API = "https://api.github.com/repos/mtsstore30-cell/mts-store/contents/index.html";
+const FIND = /const PRODUCTS = (\[[\s\S]*?\n\]);/;
+const $ = id => document.getElementById(id);
+let html = "", sha = "";
+try { $("token").value = localStorage.getItem("mtsToken") || ""; } catch (e) {}
+
+async function github(options = {}, url = API) {
+  const res = await fetch(url, { cache: "no-store", ...options,
+    headers: { Authorization: "Bearer " + $("token").value.trim(), Accept: "application/vnd.github+json" } });
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+
+function addRow(p = { cat: "", name: "", price: 0, pic: "📱" }) {
+  const div = document.createElement("div");
+  div.className = "item";
+  div.innerHTML = '<input placeholder="ব্র্যান্ড (যেমন iPhone)"><input placeholder="মডেল (যেমন iPhone 13 128GB)"><input type="number" min="0" placeholder="দাম (SAR)"><img alt="" hidden><label>ছবি দিন<input type="file" accept="image/*"></label><button class="del">মুছুন</button>';
+  const [cat, name, price] = div.querySelectorAll("input");
+  cat.value = p.cat; name.value = p.name; price.value = p.price || "";
+  div.dataset.pic = p.pic;
+  div.dataset.img = p.img || "";
+  const img = div.querySelector("img"), file = div.querySelector("[type=file]");
+  if (p.img) { img.src = p.img; img.hidden = false; }
+  file.onchange = () => {
+    if (!file.files[0]) return;
+    const photo = new Image();
+    photo.onload = () => {
+      const scale = Math.min(1, 600 / Math.max(photo.width, photo.height));
+      const c = document.createElement("canvas");
+      c.width = photo.width * scale; c.height = photo.height * scale;
+      const x = c.getContext("2d");
+      x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+      x.drawImage(photo, 0, 0, c.width, c.height);
+      img.src = div.newImg = c.toDataURL("image/jpeg", 0.8);
+      img.hidden = false;
+      URL.revokeObjectURL(photo.src);
+    };
+    photo.src = URL.createObjectURL(file.files[0]);
+  };
+  div.querySelector("button").onclick = () => { if (confirm("মুছবেন?")) div.remove(); };
+  $("items").appendChild(div);
+}
+
+$("load").onclick = async () => {
+  $("msg").textContent = "লোড হচ্ছে...";
+  try {
+    const data = await github();
+    sha = data.sha;
+    html = new TextDecoder().decode(Uint8Array.from(atob(data.content.replace(/\n/g, "")), c => c.charCodeAt(0)));
+    const list = Function("return " + html.match(FIND)[1])();
+    $("items").innerHTML = "";
+    list.forEach(p => addRow(p));
+    $("editor").hidden = false;
+    $("msg").textContent = "";
+    try { localStorage.setItem("mtsToken", $("token").value.trim()); } catch (e) {}
+  } catch (e) {
+    $("msg").textContent = "লোড হয়নি। token ঠিক আছে কি না দেখুন। (" + e.message + ")";
+  }
+};
+
+$("add").onclick = () => addRow();
+
+async function uploadPhotos() {
+  let n = 0;
+  for (const div of document.querySelectorAll(".item")) {
+    if (!div.newImg) continue;
+    const path = "images/" + Date.now() + "-" + (n++) + ".jpg";
+    await github({ method: "PUT", body: JSON.stringify({ message: "Add photo", content: div.newImg.split(",")[1] }) },
+      API.replace("index.html", path));
+    div.dataset.img = path;
+    delete div.newImg;
+  }
+}
+
+$("save").onclick = async () => {
+  $("save").disabled = true;
+  $("msg").textContent = "সেভ হচ্ছে...";
+  try { await uploadPhotos(); } catch (e) {
+    $("msg").textContent = "ছবি আপলোড হয়নি, আবার চেষ্টা করুন। (" + e.message + ")";
+    $("save").disabled = false;
+    return;
+  }
+  const list = [...document.querySelectorAll(".item")].map(div => {
+    const [cat, name, price] = [...div.querySelectorAll("input:not([type=file])")].map(i => i.value.trim());
+    return { cat: cat || "Other", name, price: Number(price) || 0, pic: div.dataset.pic, img: div.dataset.img || undefined };
+  }).filter(p => p.name);
+  const json = JSON.stringify(list, null, 2).replace(/</g, "\\u003c");
+  const updated = html.replace(FIND, () => "const PRODUCTS = " + (list.length ? json : "[\n]") + ";");
+  const page = updated.replace('<div class="pic">${p.pic}</div>',
+    () => '<div class="pic">${p.img ? `<img src="${p.img}" alt="" style="width:100%;height:120px;object-fit:contain">` : p.pic}</div>');
+  let binary = "";
+  new TextEncoder().encode(page).forEach(b => binary += String.fromCharCode(b));
+  $("msg").textContent = "সেভ হচ্ছে...";
+  try {
+    const data = await github({ method: "PUT", body: JSON.stringify({ message: "Update products", content: btoa(binary), sha }) });
+    sha = data.content.sha;
+    html = page;
+    $("msg").textContent = "সেভ হয়েছে! কয়েক মিনিট পর সাইট রিফ্রেশ করুন।";
+  } catch (e) {
+    $("msg").textContent = "সেভ হয়নি। আবার 'পণ্য দেখুন' চেপে চেষ্টা করুন। (" + e.message + ")";
+  }
+  $("save").disabled = false;
+};
+</script>
+</body>
+</html>
